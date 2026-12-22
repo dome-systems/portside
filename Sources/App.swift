@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "powerplug", accessibilityDescription: "Portside")
+        statusItem.button?.image = PortsideMark.menuBarImage()
         statusItem.button?.toolTip = "Portside"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
