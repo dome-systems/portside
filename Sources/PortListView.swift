@@ -5,6 +5,7 @@ import SwiftUI
 struct PortListView: View {
     @ObservedObject var store: PortStore
     @ObservedObject var alerts: ExposureAlerts
+    @AppStorage("showsApps") private var showsApps = false
     @State private var search = ""
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -15,11 +16,21 @@ struct PortListView: View {
         }
     }
 
+    /// Folder names used by more than one project, which need their parent folder to tell them apart.
+    private var ambiguousFolders: Set<String> {
+        let directories = Set(store.listeners.compactMap(\.directory))
+        let names = Dictionary(grouping: directories) { ($0 as NSString).lastPathComponent }
+        return Set(names.filter { $0.value.count > 1 }.keys)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Filter by port, process, or folder", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .padding(12)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Filter", text: $search).textFieldStyle(.plain)
+                settings
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
             Divider()
             if filtered.isEmpty {
                 Text(!store.hasLoaded ? "Scanning…" : search.isEmpty ? "Nothing is listening" : "No matches")
@@ -39,36 +50,57 @@ struct PortListView: View {
                 Divider()
                 Text(message).font(.caption).foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
             }
-            Divider()
-            HStack(spacing: 14) {
-                Toggle("Alert on new network ports", isOn: $alerts.isEnabled)
-                    .help("Notifies you when something new starts listening beyond localhost")
-                Toggle("Open at login", isOn: $opensAtLogin)
-                    .onChange(of: opensAtLogin) { _, enabled in setOpensAtLogin(enabled) }
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-            }
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
-            .padding(.horizontal, 12).padding(.vertical, 8)
         }
-        .frame(width: 480, height: 540)
+        .frame(width: 400, height: 480)
+    }
+
+    private var settings: some View {
+        Menu {
+            Toggle("Alert on new network ports", isOn: $alerts.isEnabled)
+            Toggle("Open at login", isOn: $opensAtLogin)
+            Divider()
+            Button("Quit Portside") { NSApp.terminate(nil) }
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("Settings")
+        .onChange(of: opensAtLogin) { _, enabled in setOpensAtLogin(enabled) }
     }
 
     @ViewBuilder
     private func section(_ title: String, _ kind: Listener.Kind) -> some View {
         let items = filtered.filter { $0.kind == kind }
+        // Filtering reveals matches even in the collapsed section.
+        let isExpanded = kind != .other || showsApps || !search.isEmpty
         if !items.isEmpty {
-            HStack {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                if kind == .other && search.isEmpty {
+                    Button { showsApps.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Text("\(title) (\(items.count))")
+                            Image(systemName: showsApps ? "chevron.down" : "chevron.right").imageScale(.small)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsApps ? "Expanded" : "Collapsed")
+                } else {
+                    Text(title)
+                }
                 Spacer()
                 if kind == .dev { killAll(items) }
             }
+            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             .controlSize(.small)
-            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
-            ForEach(items) { PortRow(listener: $0, store: store) }
+            .frame(height: 22)
+            .padding(.horizontal, 14).padding(.top, 6)
+            if isExpanded {
+                let ambiguous = ambiguousFolders
+                ForEach(items) { PortRow(listener: $0, store: store, ambiguousFolders: ambiguous) }
+            }
         }
     }
 
@@ -83,7 +115,7 @@ struct PortListView: View {
             Button(label, role: .destructive) { Task { await store.kill(items) } }
                 .buttonStyle(.borderedProminent).tint(.red)
         } else {
-            Button(label) { store.confirmingAll = true }
+            Button(label) { store.confirmingAll = true }.buttonStyle(.plain)
         }
     }
 
@@ -101,92 +133,171 @@ struct PortListView: View {
 struct PortRow: View {
     let listener: Listener
     @ObservedObject var store: PortStore
+    var ambiguousFolders: Set<String> = []
+    @State var isHovered = false
 
     private var isConfirming: Bool { store.confirming == listener.id }
+    private var isStopping: Bool { store.stopping.contains(listener.id) }
     private var verb: String { listener.container == nil ? "Kill" : "Stop" }
 
     private var folder: String? {
-        listener.directory.map { ($0 as NSString).abbreviatingWithTildeInPath }
+        guard let directory = listener.directory, directory != NSHomeDirectory() else { return nil }
+        return (directory as NSString).lastPathComponent
     }
 
-    private var detail: String {
-        if isConfirming {
-            if listener.isDockerHost && listener.container == nil { return "This runs Docker: all containers will be cut off" }
-            let others = store.otherPorts(of: listener)
-            return others.isEmpty ? "\(verb) \(listener.name)?"
-                : "Also closes " + others.map(String.init).joined(separator: ", ")
+    /// Set only when another project has the same folder name.
+    private var parentFolder: String? {
+        guard let folder, ambiguousFolders.contains(folder), let directory = listener.directory else { return nil }
+        return (((directory as NSString).deletingLastPathComponent) as NSString).lastPathComponent
+    }
+
+    /// The process without a version suffix, such as `next-server` for `next-server (v16.5.3)`.
+    private var process: String { listener.name.components(separatedBy: " (")[0] }
+
+    /// Dev servers are recognised by project; everything else by its own name.
+    private var title: String { listener.kind == .dev ? folder ?? process : process }
+
+    private var subtitle: String? {
+        switch listener.kind {
+        case .dev: folder == nil ? nil : parentFolder.map { "in \($0)" } ?? process
+        case .docker: listener.container?.image
+        case .other: folder
         }
-        return listener.container?.image ?? folder ?? "PID \(listener.pid)"
+    }
+
+    private var memory: String {
+        ByteCountFormatter.string(fromByteCount: Int64(listener.memoryKB) * 1024, countStyle: .memory)
+    }
+
+    /// Only what's worth noticing: heavy use, or a process that has been up for days.
+    private var highlight: (text: String, isWarning: Bool)? {
+        guard listener.container == nil, listener.kind == .dev else { return nil }
+        if listener.cpu >= 50 { return ("\(Int(listener.cpu))% CPU", true) }
+        if listener.memoryKB >= 1_048_576 { return (memory, true) }
+        if let days = listener.uptime.split(separator: " ").first, days.hasSuffix("d") { return (String(days), false) }
+        return nil
+    }
+
+    private var warning: String? {
+        if listener.isDockerHost && listener.container == nil { return "This runs Docker, so every container is cut off." }
+        let others = store.otherPorts(of: listener)
+        return others.isEmpty ? nil : "Also closes " + others.map(String.init).joined(separator: ", ")
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Text(String(listener.port))
-                .font(.system(.body, design: .monospaced).weight(.semibold))
-                .frame(width: 50, alignment: .leading)
+                .font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+            if isConfirming { confirmation } else { summary }
+        }
+        .frame(minHeight: 28)
+        .padding(.horizontal, 8)
+        .background(isHovered || isConfirming ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("Open") { open() }
+            Button("\(verb)…") { store.confirming = listener.id }
+            Divider()
+            moreItems
+        }
+    }
+
+    private var confirmation: some View {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(listener.name).lineLimit(1)
-                    if listener.isNetworkExposed {
-                        Image(systemName: "wifi").font(.caption2).foregroundStyle(.orange)
-                            .help("Listening beyond localhost: other devices on your network may be able to connect")
-                            .accessibilityLabel("Exposed to network")
-                    }
+                Text("\(verb) \(title)?").lineLimit(1).truncationMode(.middle)
+                if let warning {
+                    Text(warning).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Text(detail).font(.caption).foregroundStyle(isConfirming ? .primary : .secondary)
-                    .lineLimit(1).truncationMode(isConfirming ? .tail : .head)
             }
-            .help("\(listener.executable)\nPID \(listener.pid)\n\(folder ?? "")")
             Spacer(minLength: 4)
-            if !isConfirming { stats }
-            actions.controlSize(.small)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 5)
-    }
-
-    private var stats: some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            if let container = listener.container {
-                Text(container.status)
-            } else {
-                Text("up \(listener.uptime)")
-                Text("\(listener.cpu, specifier: "%.1f")% · \(Int64(listener.memoryKB) * 1024, format: .byteCount(style: .memory))")
-            }
-        }
-        .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-    }
-
-    @ViewBuilder
-    private var actions: some View {
-        if store.stopping.contains(listener.id) {
-            ProgressView()
-        } else if isConfirming {
             Button("Cancel") { store.confirming = nil }
             Button(store.stubborn.contains(listener.id) ? "Force kill" : verb, role: .destructive) {
                 Task { await store.kill(listener) }
             }
             .buttonStyle(.borderedProminent).tint(.red)
-        } else {
-            Button("Open") { NSWorkspace.shared.open(listener.url) }
-                .help(listener.url.absoluteString)
-            Button(verb) { store.confirming = listener.id }
-            Menu {
-                Button("Copy URL") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(listener.url.absoluteString, forType: .string)
-                }
-                if let directory = listener.directory, !listener.isDockerHost {
-                    Section("Open folder in") {
-                        ForEach(FolderApp.installed) { app in
-                            Button(app.name) { app.open(directory) }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
+        }
+        .controlSize(.small)
+        .padding(.vertical, 4)
+    }
+
+    private var summary: some View {
+        HStack(spacing: 6) {
+            Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+            if let subtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("More actions for port \(String(listener.port))")
+            Spacer(minLength: 4)
+            if isStopping {
+                ProgressView().controlSize(.small)
+            } else {
+                // Actions stay in place while hidden, so an open menu survives the pointer leaving the row.
+                ZStack(alignment: .trailing) {
+                    status.opacity(isHovered ? 0 : 1)
+                    actions.opacity(isHovered ? 1 : 0)
+                        .frame(width: isHovered ? nil : 0, alignment: .trailing).clipped()
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Open") { open() }
+        .accessibilityAction(named: verb) { store.confirming = listener.id }
+    }
+
+    private var status: some View {
+        HStack(spacing: 6) {
+            if let highlight {
+                Text(highlight.text).font(.caption)
+                    .foregroundStyle(highlight.isWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            }
+            if listener.isNetworkExposed {
+                Image(systemName: "wifi").font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityLabel("Reachable from your network")
+            }
         }
     }
+
+    private var actions: some View {
+        HStack(spacing: 6) {
+            Button("Open") { open() }.help(listener.url.absoluteString)
+            Button(verb) { store.confirming = listener.id }
+            Menu { moreItems } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        }
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var moreItems: some View {
+        Button("Copy URL") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(listener.url.absoluteString, forType: .string)
+        }
+        if let directory = listener.directory, !listener.isDockerHost {
+            Menu("Open folder in") {
+                ForEach(FolderApp.installed) { app in
+                    Button(app.name) { app.open(directory) }
+                }
+            }
+        }
+        Section(listener.isNetworkExposed ? "Reachable from your network" : "This Mac only") {
+            if let container = listener.container {
+                Text(container.status)
+            } else {
+                Text("Up \(listener.uptime)")
+                Text("\(listener.cpu, specifier: "%.1f")% CPU, \(memory)")
+                Text("PID \(String(listener.pid))")
+            }
+            if let directory = listener.directory, !listener.isDockerHost {
+                Text((directory as NSString).abbreviatingWithTildeInPath)
+            }
+        }
+    }
+
+    private func open() { NSWorkspace.shared.open(listener.url) }
 }

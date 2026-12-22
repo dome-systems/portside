@@ -19,14 +19,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "powerplug", accessibilityDescription: "Portside")
+        statusItem.button?.image = PortsideMark.menuBarImage()
         statusItem.button?.toolTip = "Portside"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
 
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentSize = NSSize(width: 480, height: 540)
+        popover.contentSize = NSSize(width: 400, height: 480)
         popover.contentViewController = NSHostingController(rootView: PortListView(store: store, alerts: alerts))
 
         alerts.onClick = { [weak self] in self?.show() }
