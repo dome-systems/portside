@@ -1,4 +1,4 @@
-<img src="docs/logo.png" width="112" alt="Portside logo: a network jack inside a ship's porthole">
+<img src="docs/logo.png" width="112" alt="Portside logo: a network port inside a ship's porthole">
 
 # Portside
 
