@@ -2,16 +2,16 @@
 
 A small macOS menu bar app that shows which processes are listening on which ports, and lets you open or kill them.
 
-<img src="docs/screenshot.png" width="480" alt="Portside listing dev processes, Docker containers, and apps by port">
+<img src="docs/screenshot.png" width="400" alt="Portside listing dev processes, Docker containers, and apps by port">
 
 ## Features
 
-- **See what's running:** port, process, project folder, uptime, CPU, and memory. Filter by any of port, process, or folder.
-- **Open or kill:** open a port in your browser, or kill its process. If a process ignores the first kill, the next one is forced.
+- **See what's running:** each port is listed by project folder and process. Processes that have been up for days or are using a lot of CPU or memory stand out. Filter by port, process, or folder.
+- **Open or kill:** hover over a row to open a port in your browser, or kill its process. If a process ignores the first kill, the next one is forced.
 - **Kill all dev processes:** clears every dev process at once, or only the ones matching your filter. Docker, apps, tunnels, and Claude sessions are left alone.
 - **Docker containers:** shows container names, and **Stop** stops just that container.
 - **Network exposure:** a Wi-Fi icon marks ports listening beyond localhost, and you can get an alert when a new one appears.
-- **Shortcuts:** copy the URL, or open the project folder in your editor or terminal.
+- **Shortcuts:** use the **…** menu to copy the URL, open the project folder in your editor or terminal, or see uptime, CPU, and memory.
 
 ## Install
 
